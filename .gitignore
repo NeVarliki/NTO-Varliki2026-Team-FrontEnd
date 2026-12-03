@@ -7,3 +7,5 @@
 /local.properties
 /.*-remote-attachments/
 *.iml
+
+/gradle/gradle-daemon-jvm.properties

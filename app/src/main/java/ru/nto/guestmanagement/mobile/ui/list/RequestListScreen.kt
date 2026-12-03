@@ -40,8 +40,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,7 +67,7 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -156,12 +154,10 @@ internal fun RequestListContent(
     val scope = rememberCoroutineScope()
     var selectedStatus by state.selectedStatus
     var loadFailed by state.loadFailed
-    var filtersOpen by remember { mutableStateOf(false) }
     val refreshGate = remember { RefreshGate() }
 
-    fun refresh() {
+    fun refresh(filter: RequestStatus? = selectedStatus) {
         if (!isActive) return
-        val filter = selectedStatus
         refreshGate.launch(scope) {
             isRequestLoading = true
             try {
@@ -174,6 +170,7 @@ internal fun RequestListContent(
 
                 when (result) {
                     is ApiResult.Success -> {
+                        selectedStatus = filter
                         requests = result.value
                         loadFailed = false
                     }
@@ -274,58 +271,46 @@ internal fun RequestListContent(
                 .weight(1f),
         ) {
             Spacer(modifier = Modifier.height(20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().height(36.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Text("Заявки", style = requestsHeadingStyle)
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .background(Color(0xFFD4EC9D), RoundedCornerShape(24.dp))
+                    .padding(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("Заявки", style = requestsHeadingStyle)
-                Box {
-                    TextButton(
-                        onClick = { filtersOpen = true },
-                        enabled = isActive,
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) {
-                        Text("Фильтры", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFDEE6C5))
-                    }
-                    DropdownMenu(
-                        expanded = filtersOpen && isActive,
-                        onDismissRequest = { filtersOpen = false },
-                        modifier = Modifier.width(208.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        containerColor = Color(0xFFD4EC9D),
-                        tonalElevation = 0.dp,
-                    ) {
-                        for (filter in requestFilters) {
+                for (row in listOf(requestFilters.take(2), requestFilters.drop(2))) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (filter in row) {
                             val isSelected = selectedStatus == filter.status
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = filter.label,
-                                        color = if (isSelected) Color.White else Color(0xFF3B4D10),
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp,
-                                    )
-                                },
-                                onClick = {
-                                    selectedStatus = filter.status
-                                    filtersOpen = false
-                                    refresh()
-                                },
-                                enabled = !isRequestLoading,
+                            Box(
                                 modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .weight(if (filter.status == RequestStatus.PENDING) 2f else 1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(20.dp))
                                     .background(if (isSelected) Color(0xFF3B4D10) else Color.Transparent)
                                     .testTag(filter.tag)
-                                    .semantics { selected = isSelected },
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            )
+                                    .selectable(
+                                        selected = isSelected,
+                                        enabled = isActive && !isRequestLoading,
+                                        onClick = { refresh(filter.status) },
+                                    )
+                                    .padding(horizontal = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    color = if (isSelected) Color.White else Color(0xFF3B4D10),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
 
             if (loadFailed && requests == null) {
                 Text(
