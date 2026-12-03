@@ -1,0 +1,9 @@
+# Project exclude paths
+/.gradle/
+/app/build/
+/build/
+/.idea/
+/.kotlin/
+/local.properties
+/.*-remote-attachments/
+*.iml
