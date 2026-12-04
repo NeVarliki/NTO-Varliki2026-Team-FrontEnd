@@ -30,7 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import ru.nto.guestmanagement.mobile.di.AppContainer
 import ru.nto.guestmanagement.mobile.ui.common.LocalScreenKey
-import ru.nto.guestmanagement.mobile.ui.details.RequestDetailsContent
+import ru.nto.guestmanagement.mobile.ui.details.RequestDetailsScreen
 import ru.nto.guestmanagement.mobile.ui.form.RequestFormContent
 import ru.nto.guestmanagement.mobile.ui.form.FormSuccessSheet
 import ru.nto.guestmanagement.mobile.ui.list.RequestListContent
@@ -111,7 +111,7 @@ fun AppNavigation(container: AppContainer) {
     BackHandler(enabled = stack.size > 1) { pop() }
 
     Box(Modifier.fillMaxSize()) {
-        if (listScreen != null) {
+        if (listScreen != null && screen.kind != DETAILS) {
             key(listScreen.id) {
                 CompositionLocalProvider(
                     LocalScreenKey provides listScreen.id.toString(),
@@ -151,12 +151,11 @@ fun AppNavigation(container: AppContainer) {
                             onSessionExpired = { toLogin(expired = true) },
                             listBehindSheets = listScreen != null,
                         )
-                        DETAILS -> RequestDetailsContent(
+                        DETAILS -> RequestDetailsScreen(
                             container = container,
                             requestId = screen.arg.toLong(),
                             onBack = { pop() },
                             onSessionExpired = { toLogin(expired = true) },
-                            showRejectionSheet = true,
                         )
                     }
                 }
