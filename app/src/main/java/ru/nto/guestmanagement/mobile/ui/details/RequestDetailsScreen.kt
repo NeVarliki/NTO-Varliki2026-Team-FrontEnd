@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,21 +31,27 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ru.nto.guestmanagement.mobile.R
+import kotlinx.coroutines.launch
+import ru.nto.guestmanagement.mobile.data.ApiResult
+import ru.nto.guestmanagement.mobile.data.RequestDetails
 import ru.nto.guestmanagement.mobile.data.RequestStatus
+import ru.nto.guestmanagement.mobile.data.RequestsApi
 import ru.nto.guestmanagement.mobile.data.formatDateTime
 import ru.nto.guestmanagement.mobile.di.AppContainer
 import ru.nto.guestmanagement.mobile.ui.TestIds
 import ru.nto.guestmanagement.mobile.ui.common.StatusLabel
-import ru.nto.guestmanagement.mobile.ui.common.containerViewModel
+import ru.nto.guestmanagement.mobile.ui.refresh.RefreshGate
 import ru.nto.guestmanagement.mobile.ui.refresh.ResumeEffect
 
 /**
@@ -60,18 +65,84 @@ fun RequestDetailsScreen(
     onBack: () -> Unit,
     onSessionExpired: () -> Unit,
 ) {
-    val viewModel = containerViewModel { RequestDetailsViewModel(container, requestId) }
-    val state = viewModel.state
+    var details by remember(requestId) { mutableStateOf<RequestDetails?>(null) }
+    var showCancelConfirmation by remember(requestId) { mutableStateOf(false) }
+    var isRefreshing by remember(requestId) { mutableStateOf(false) }
+    var loadFailed by remember(requestId) { mutableStateOf(false) }
+    var isCancelling by remember(requestId) { mutableStateOf(false) }
+    var cancelError by remember(requestId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val refresh = { viewModel.refresh(scope, onSessionExpired) }
+    val refreshGate = remember(requestId) { RefreshGate() }
+
+    fun refresh() {
+        if (isCancelling) return
+        refreshGate.launch(scope) {
+            isRefreshing = true
+            try {
+                val code = container.session.current() ?: run {
+                    onSessionExpired()
+                    return@launch
+                }
+                when (val result = RequestsApi(container.httpClient).get(code, requestId)) {
+                    is ApiResult.Success -> {
+                        details = result.value
+                        loadFailed = false
+                    }
+                    ApiResult.Unauthorized -> {
+                        container.session.clear()
+                        onSessionExpired()
+                    }
+                    else -> loadFailed = true
+                }
+            } finally {
+                isRefreshing = false
+            }
+        }
+    }
+
+    fun cancelRequest() {
+        if (isCancelling || details?.status != RequestStatus.PENDING) return
+        showCancelConfirmation = false
+        isCancelling = true
+        refreshGate.cancel()
+        cancelError = null
+        scope.launch {
+            try {
+                val code = container.session.current()
+                if (code == null) {
+                    onSessionExpired()
+                    return@launch
+                }
+                val api = RequestsApi(container.httpClient)
+                when (val result = api.cancel(code, requestId)) {
+                    is ApiResult.Success -> details = result.value
+                    is ApiResult.Conflict -> {
+                        cancelError = "Заявка уже рассмотрена"
+                        when (val latest = api.get(code, requestId)) {
+                            is ApiResult.Success -> details = latest.value
+                            ApiResult.Unauthorized -> {
+                                container.session.clear()
+                                onSessionExpired()
+                            }
+                            else -> Unit
+                        }
+                    }
+                    ApiResult.Unauthorized -> {
+                        container.session.clear()
+                        onSessionExpired()
+                    }
+                    ApiResult.Network -> cancelError = "Нет связи. Попробуйте ещё раз."
+                    else -> cancelError = "Не удалось отменить заявку"
+                }
+            } finally {
+                isCancelling = false
+            }
+        }
+    }
 
     ResumeEffect { refresh() }
     BackHandler {
-        when {
-            viewModel.state.isCancelling -> Unit
-            viewModel.state.confirmationOpen -> viewModel.dismissConfirmation()
-            else -> onBack()
-        }
+        if (showCancelConfirmation) showCancelConfirmation = false else onBack()
     }
     Column(
         modifier = Modifier.fillMaxSize()
@@ -81,164 +152,129 @@ fun RequestDetailsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (state.confirmationOpen && state.canCancel) {
-            CancellationConfirmation(
-                onConfirm = { viewModel.cancelRequest(scope, onSessionExpired) },
-                onDismiss = viewModel::dismissConfirmation,
-            )
-        } else {
-            RequestDetailsContent(
-                requestId = requestId,
-                state = state,
-                onRefresh = refresh,
-                onBack = { if (!viewModel.state.isCancelling) onBack() },
-                onOpenConfirmation = viewModel::openConfirmation,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.CancellationConfirmation(onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    Spacer(Modifier.weight(1f))
-    CancellationMark(top = true)
-    Spacer(Modifier.height(12.dp))
-    CancellationMark(top = false)
-    Spacer(Modifier.height(24.dp))
-    Text("Отменить?", fontSize = 28.sp, color = Color(0xFF3B4D10))
-    Text("Заявка отменится", color = Color(0xFF5A6147))
-    Spacer(Modifier.weight(1f))
-    DetailsAction(stringResource(R.string.details_cancel), TestIds.DETAILS_CANCEL_CONFIRM) {
-        onConfirm()
-    }
-    TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.testTag(TestIds.DETAILS_CANCEL_DISMISS),
-    ) {
-        Text(stringResource(R.string.action_back), color = Color(0xFF3B4D10))
-    }
-}
-
-@Composable
-private fun ColumnScope.RequestDetailsContent(
-    requestId: Long,
-    state: RequestDetailsUiState,
-    onRefresh: () -> Unit,
-    onBack: () -> Unit,
-    onOpenConfirmation: () -> Unit,
-) {
-    val details = state.details
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row {
-            Text("Заявка №", fontSize = 24.sp, color = Color(0xFF3B4D10))
-            Text(requestId.toString(), Modifier.testTag(TestIds.DETAILS_ID),
-                fontSize = 24.sp, color = Color(0xFF3B4D10))
-        }
-        TextButton(
-            onClick = onRefresh,
-            enabled = !state.isCancelling,
-            modifier = Modifier.testTag(TestIds.DETAILS_REFRESH),
-        ) {
-            Text(stringResource(R.string.action_refresh), color = Color(0xFF3B4D10))
-        }
-    }
-    details?.let { request ->
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Статус:", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF3B4D10))
-            StatusLabel(request.status, TestIds.DETAILS_STATUS)
-        }
-    }
-    Spacer(modifier = Modifier.height(20.dp))
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (state.loadFailed && details == null) {
-            Text(stringResource(R.string.details_error), Modifier.testTag(TestIds.DETAILS_ERROR))
-            TextButton(onClick = onRefresh, modifier = Modifier.testTag(TestIds.DETAILS_RETRY)) {
-                Text(stringResource(R.string.action_retry))
+        if (showCancelConfirmation && details?.status == RequestStatus.PENDING) {
+            Spacer(Modifier.weight(1f))
+            CancellationMark(top = true)
+            Spacer(Modifier.height(12.dp))
+            CancellationMark(top = false)
+            Spacer(Modifier.height(24.dp))
+            Text("Отменить?", fontSize = 28.sp, color = Color(0xFF3B4D10))
+            Text("Заявка отменится", color = Color(0xFF5A6147))
+            Spacer(Modifier.weight(1f))
+            DetailsAction("Отменить заявку", TestIds.DETAILS_CANCEL_CONFIRM, enabled = !isCancelling) {
+                cancelRequest()
             }
-        } else if (state.loadFailed) {
-            Text(stringResource(R.string.offline), Modifier.testTag(TestIds.DETAILS_OFFLINE))
-        }
-        details?.let { request ->
-            RequestDetailField(
-                "Начало визита",
-                formatDateTime(request.validFrom),
-                TestIds.DETAILS_VALID_FROM
-            )
-            RequestDetailField(
-                "Конец визита",
-                formatDateTime(request.validTo),
-                TestIds.DETAILS_VALID_TO
-            )
-            RequestDetailField("ФИО", request.fullName, TestIds.DETAILS_NAME)
-            RequestDetailField("Телефон", request.phone, TestIds.DETAILS_PHONE)
-            request.organization?.let { organization ->
-                RequestDetailField(
-                    "Организация",
-                    organization,
-                    TestIds.DETAILS_ORGANIZATION
-                )
-            }
-            RequestDetailField("Цель", request.purpose, TestIds.DETAILS_PURPOSE)
-            RequestDetailField(
-                "Дата создания",
-                formatDateTime(request.createdAt),
-                TestIds.DETAILS_CREATED_AT
-            )
-            RequestDetailField(
-                "Дата изменения",
-                formatDateTime(request.updatedAt),
-                TestIds.DETAILS_UPDATED_AT
-            )
-            if (request.status == RequestStatus.REJECTED && request.comment != null) {
-                RequestDetailField(
-                    "Комментарий охраны",
-                    request.comment,
-                    TestIds.DETAILS_COMMENT
-                )
-            }
-        }
-    }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        state.cancelError?.let { error ->
-            Text(
-                text = stringResource(error.message),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 30.dp)
-                    .testTag(TestIds.DETAILS_CANCEL_ERROR),
-                color = Color(0xFF3B4D10),
-            )
-        }
-        DetailsAction(
-            text = if (state.isCancelling) "Отменяем заявку…" else "Закрыть",
-            tag = TestIds.DETAILS_BACK,
-            enabled = !state.isCancelling,
-            onClick = onBack,
-        )
-        if (state.canCancel) {
             TextButton(
-                onClick = onOpenConfirmation,
-                enabled = !state.isCancelling && !state.isRefreshing,
-                modifier = Modifier
-                    .padding(bottom = 8.dp)
-                    .testTag(TestIds.DETAILS_CANCEL),
-                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF5A6147)),
+                onClick = { showCancelConfirmation = false },
+                modifier = Modifier.testTag(TestIds.DETAILS_CANCEL_DISMISS),
             ) {
-                Text(stringResource(R.string.details_cancel), fontSize = 12.sp, lineHeight = 16.sp)
+                Text("Назад", color = Color(0xFF3B4D10))
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row {
+                    Text("Заявка №", fontSize = 24.sp, color = Color(0xFF3B4D10))
+                    Text(requestId.toString(), Modifier.testTag(TestIds.DETAILS_ID),
+                        fontSize = 24.sp, color = Color(0xFF3B4D10))
+                }
+                TextButton(onClick = ::refresh, modifier = Modifier.testTag(TestIds.DETAILS_REFRESH)) {
+                    Text("Обновить", color = Color(0xFF3B4D10))
+                }
+            }
+            details?.let { request ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Статус:", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF3B4D10))
+                    StatusLabel(request.status, TestIds.DETAILS_STATUS)
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (loadFailed && details == null) {
+                    Text("Не удалось загрузить заявку", Modifier.testTag(TestIds.DETAILS_ERROR))
+                    TextButton(onClick = ::refresh, modifier = Modifier.testTag(TestIds.DETAILS_RETRY)) {
+                        Text("Повторить")
+                    }
+                } else if (loadFailed) {
+                    Text("Нет связи", Modifier.testTag(TestIds.DETAILS_OFFLINE))
+                }
+                details?.let { request ->
+                    RequestDetailField(
+                        "Начало визита",
+                        formatDateTime(request.validFrom),
+                        TestIds.DETAILS_VALID_FROM
+                    )
+                    RequestDetailField(
+                        "Конец визита",
+                        formatDateTime(request.validTo),
+                        TestIds.DETAILS_VALID_TO
+                    )
+                    RequestDetailField("ФИО", request.fullName, TestIds.DETAILS_NAME)
+                    RequestDetailField("Телефон", request.phone, TestIds.DETAILS_PHONE)
+                    request.organization?.let { organization ->
+                        RequestDetailField(
+                            "Организация",
+                            organization,
+                            TestIds.DETAILS_ORGANIZATION
+                        )
+                    }
+                    RequestDetailField("Цель", request.purpose, TestIds.DETAILS_PURPOSE)
+                    RequestDetailField(
+                        "Дата создания",
+                        formatDateTime(request.createdAt),
+                        TestIds.DETAILS_CREATED_AT
+                    )
+                    RequestDetailField(
+                        "Дата изменения",
+                        formatDateTime(request.updatedAt),
+                        TestIds.DETAILS_UPDATED_AT
+                    )
+                    if (request.status == RequestStatus.REJECTED && request.comment != null) {
+                        RequestDetailField(
+                            "Комментарий охраны",
+                            request.comment,
+                            TestIds.DETAILS_COMMENT
+                        )
+                    }
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                cancelError?.let { message ->
+                    Text(
+                        text = message,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 30.dp)
+                            .testTag(TestIds.DETAILS_CANCEL_ERROR),
+                        color = Color(0xFF3B4D10),
+                    )
+                }
+                DetailsAction("Закрыть", TestIds.DETAILS_BACK, onClick = onBack)
+                if (details?.status == RequestStatus.PENDING) {
+                    TextButton(
+                        onClick = { showCancelConfirmation = true },
+                        enabled = !isCancelling && !isRefreshing,
+                        modifier = Modifier
+                            .padding(bottom = 8.dp)
+                            .testTag(TestIds.DETAILS_CANCEL),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF5A6147)),
+                    ) {
+                        Text("Отменить заявку", fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                }
             }
         }
     }
