@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import ru.nto.guestmanagement.mobile.R
@@ -23,7 +25,6 @@ internal enum class CancellationError(@get:StringRes val message: Int) {
 
 internal data class RequestDetailsUiState(
     val details: RequestDetails? = null,
-    val isRefreshing: Boolean = false,
     val loadFailed: Boolean = false,
     val isCancelling: Boolean = false,
     val confirmationOpen: Boolean = false,
@@ -45,7 +46,7 @@ internal class RequestDetailsViewModel(
     private val refreshGate = RefreshGate()
 
     fun openConfirmation() {
-        if (state.canCancel && !state.isCancelling && !state.isRefreshing) {
+        if (state.canCancel && !state.isCancelling) {
             state = state.copy(confirmationOpen = true)
         }
     }
@@ -54,27 +55,23 @@ internal class RequestDetailsViewModel(
         state = state.copy(confirmationOpen = false)
     }
 
-    fun refresh(scope: CoroutineScope, onSessionExpired: () -> Unit) {
+    fun refresh(uiContext: CoroutineContext, onSessionExpired: () -> Unit) {
         if (state.isCancelling) return
-        refreshGate.launch(scope) {
-            state = state.copy(isRefreshing = true)
-            try {
-                val code = container.session.current() ?: run {
-                    onSessionExpired()
-                    return@launch
-                }
-                loadDetails(code, onSessionExpired)
-            } finally {
-                state = state.copy(isRefreshing = false)
+        val refreshScope = CoroutineScope(viewModelScope.coroutineContext + uiContext)
+        refreshGate.launch(refreshScope) {
+            val code = container.session.current() ?: run {
+                onSessionExpired()
+                return@launch
             }
+            loadDetails(code, onSessionExpired)
         }
     }
 
-    fun cancelRequest(scope: CoroutineScope, onSessionExpired: () -> Unit) {
+    fun cancelRequest(uiContext: CoroutineContext, onSessionExpired: () -> Unit) {
         if (state.isCancelling || !state.canCancel || !state.confirmationOpen) return
         state = state.copy(confirmationOpen = false, isCancelling = true, cancelError = null)
         refreshGate.cancel()
-        scope.launch {
+        viewModelScope.launch(uiContext) {
             try {
                 val code = container.session.current() ?: run {
                     onSessionExpired()
