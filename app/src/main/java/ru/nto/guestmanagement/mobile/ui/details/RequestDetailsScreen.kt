@@ -27,11 +27,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +42,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Job
 import ru.nto.guestmanagement.mobile.R
 import ru.nto.guestmanagement.mobile.data.RequestStatus
 import ru.nto.guestmanagement.mobile.data.formatDateTime
 import ru.nto.guestmanagement.mobile.di.AppContainer
 import ru.nto.guestmanagement.mobile.ui.TestIds
 import ru.nto.guestmanagement.mobile.ui.common.StatusLabel
-import ru.nto.guestmanagement.mobile.ui.common.containerViewModel
+import ru.nto.guestmanagement.mobile.ui.common.LocalScreenKey
 import ru.nto.guestmanagement.mobile.ui.refresh.ResumeEffect
 
 /**
@@ -60,17 +64,19 @@ fun RequestDetailsScreen(
     onBack: () -> Unit,
     onSessionExpired: () -> Unit,
 ) {
-    val viewModel = containerViewModel { RequestDetailsViewModel(container, requestId) }
-    val state = viewModel.state
-    val scope = rememberCoroutineScope()
-    val refresh = { viewModel.refresh(scope, onSessionExpired) }
+    val model = viewModel(key = "${LocalScreenKey.current}:details:$requestId") {
+        RequestDetailsViewModel(container, requestId)
+    }
+    val state = model.state
+    val uiContext = rememberCoroutineScope().coroutineContext.minusKey(Job)
+    val refresh = { model.refresh(uiContext, onSessionExpired) }
 
-    ResumeEffect { refresh() }
+    key(requestId) {
+        ResumeEffect { refresh() }
+    }
     BackHandler {
-        when {
-            viewModel.state.isCancelling -> Unit
-            viewModel.state.confirmationOpen -> viewModel.dismissConfirmation()
-            else -> onBack()
+        if (!model.state.isCancelling) {
+            if (model.state.confirmationOpen) model.dismissConfirmation() else onBack()
         }
     }
     Column(
@@ -81,47 +87,49 @@ fun RequestDetailsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (state.confirmationOpen && state.canCancel) {
-            CancellationConfirmation(
-                onConfirm = { viewModel.cancelRequest(scope, onSessionExpired) },
-                onDismiss = viewModel::dismissConfirmation,
-            )
-        } else {
-            RequestDetailsContent(
-                requestId = requestId,
-                state = state,
-                onRefresh = refresh,
-                onBack = { if (!viewModel.state.isCancelling) onBack() },
-                onOpenConfirmation = viewModel::openConfirmation,
-            )
-        }
+        RequestDetailsContent(
+            state = state,
+            onRefresh = refresh,
+            onBack = { if (!model.state.isCancelling) onBack() },
+            onOpenConfirmation = model::openConfirmation,
+        )
+    }
+
+    if (state.confirmationOpen && state.canCancel) {
+        CancellationConfirmation(
+            onConfirm = { model.cancelRequest(uiContext, onSessionExpired) },
+            onDismiss = model::dismissConfirmation,
+        )
     }
 }
 
 @Composable
-private fun ColumnScope.CancellationConfirmation(onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    Spacer(Modifier.weight(1f))
-    CancellationMark(top = true)
-    Spacer(Modifier.height(12.dp))
-    CancellationMark(top = false)
-    Spacer(Modifier.height(24.dp))
-    Text("Отменить?", fontSize = 28.sp, color = Color(0xFF3B4D10))
-    Text("Заявка отменится", color = Color(0xFF5A6147))
-    Spacer(Modifier.weight(1f))
-    DetailsAction(stringResource(R.string.details_cancel), TestIds.DETAILS_CANCEL_CONFIRM) {
-        onConfirm()
-    }
-    TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.testTag(TestIds.DETAILS_CANCEL_DISMISS),
-    ) {
-        Text(stringResource(R.string.action_back), color = Color(0xFF3B4D10))
-    }
+private fun CancellationConfirmation(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.details_cancel_title)) },
+        text = { Text(stringResource(R.string.details_cancel_text)) },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag(TestIds.DETAILS_CANCEL_CONFIRM),
+            ) {
+                Text(stringResource(R.string.details_cancel))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(TestIds.DETAILS_CANCEL_DISMISS),
+            ) {
+                Text(stringResource(R.string.action_back))
+            }
+        },
+    )
 }
 
 @Composable
 private fun ColumnScope.RequestDetailsContent(
-    requestId: Long,
     state: RequestDetailsUiState,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
@@ -133,11 +141,11 @@ private fun ColumnScope.RequestDetailsContent(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row {
-            Text("Заявка №", fontSize = 24.sp, color = Color(0xFF3B4D10))
-            Text(requestId.toString(), Modifier.testTag(TestIds.DETAILS_ID),
-                fontSize = 24.sp, color = Color(0xFF3B4D10))
-        }
+        Text(
+            text = stringResource(R.string.details_title),
+            fontSize = 24.sp,
+            color = Color(0xFF3B4D10),
+        )
         TextButton(
             onClick = onRefresh,
             enabled = !state.isCancelling,
@@ -173,6 +181,11 @@ private fun ColumnScope.RequestDetailsContent(
             Text(stringResource(R.string.offline), Modifier.testTag(TestIds.DETAILS_OFFLINE))
         }
         details?.let { request ->
+            RequestDetailField(
+                stringResource(R.string.details_label_id),
+                request.id.toString(),
+                TestIds.DETAILS_ID,
+            )
             RequestDetailField(
                 "Начало визита",
                 formatDateTime(request.validFrom),
@@ -232,7 +245,7 @@ private fun ColumnScope.RequestDetailsContent(
         if (state.canCancel) {
             TextButton(
                 onClick = onOpenConfirmation,
-                enabled = !state.isCancelling && !state.isRefreshing,
+                enabled = !state.isCancelling,
                 modifier = Modifier
                     .padding(bottom = 8.dp)
                     .testTag(TestIds.DETAILS_CANCEL),
